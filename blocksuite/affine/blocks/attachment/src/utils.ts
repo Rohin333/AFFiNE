@@ -13,7 +13,10 @@ import {
   FileSizeLimitProvider,
   TelemetryProvider,
 } from '@blocksuite/affine-shared/services';
-import { formatSize } from '@blocksuite/affine-shared/utils';
+import {
+  formatSize,
+  getNativeFileSaver,
+} from '@blocksuite/affine-shared/utils';
 import { Bound, type IVec, Vec } from '@blocksuite/global/gfx';
 import type { BlockStdScope } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
@@ -35,10 +38,36 @@ export async function getAttachmentBlob(model: AttachmentBlockModel) {
 }
 
 /**
+ * Resolves to `null` when the browser cannot read the video's dimensions
+ * within `timeout` milliseconds.
+ */
+export function readVideoSize(blob: Blob, timeout = 3000) {
+  return new Promise<{ width: number; height: number } | null>(resolve => {
+    const video = document.createElement('video');
+    const url = URL.createObjectURL(blob);
+    const done = (size: { width: number; height: number } | null) => {
+      clearTimeout(timer);
+      video.onloadedmetadata = video.onerror = null;
+      video.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      resolve(size);
+    };
+    const timer = setTimeout(() => done(null), timeout);
+    video.preload = 'metadata';
+    video.onloadedmetadata = () => {
+      const { videoWidth: width, videoHeight: height } = video;
+      done(width && height ? { width, height } : null);
+    };
+    video.onerror = () => done(null);
+    video.src = url;
+  });
+}
+
+/**
  * Since the size of the attachment may be very large,
  * the download process may take a long time!
  */
-export function downloadAttachmentBlob(block: AttachmentBlockComponent) {
+export async function downloadAttachmentBlob(block: AttachmentBlockComponent) {
   const { host, model, blobUrl, resourceController } = block;
 
   if (resourceController.state$.peek().downloading) {
@@ -57,6 +86,22 @@ export function downloadAttachmentBlob(block: AttachmentBlockComponent) {
   resourceController.updateState({ downloading: true });
 
   toast(host, `Downloading ${shortName}`);
+
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    // The mobile webviews ignore `<a download>`, so the app saves the file.
+    try {
+      const blob = await getAttachmentBlob(model);
+      if (!blob) throw new Error(`Attachment blob not found: ${name}`);
+      await nativeFileSaver(blob, name);
+    } catch (error) {
+      console.error(error);
+      toast(host, `Failed to download ${shortName}!`);
+    } finally {
+      resourceController.updateState({ downloading: false });
+    }
+    return;
+  }
 
   const tmpLink = document.createElement('a');
   const event = new MouseEvent('click');

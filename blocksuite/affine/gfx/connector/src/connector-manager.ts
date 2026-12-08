@@ -4,6 +4,7 @@ import {
   type Connection,
   ConnectorElementModel,
   ConnectorMode,
+  FrameBlockModel,
   GroupElementModel,
   type LocalConnectorElementModel,
 } from '@blocksuite/affine-model';
@@ -35,6 +36,8 @@ import type {
 } from '@blocksuite/std/gfx';
 import { effect } from '@preact/signals-core';
 import last from 'lodash-es/last';
+
+import type { SnapOrigin } from './connector-snap';
 
 export type Connectable = Exclude<
   GfxModel,
@@ -177,6 +180,41 @@ export function getNearestConnectableAnchor(ele: Connectable, point: IVec) {
     anchors.map(a => a.point),
     point
   );
+}
+
+/**
+ * Where the angle of a connector is measured from when the other endpoint is
+ * dragged with shift held. The element is read directly instead of the
+ * connector path, which is generated lazily and may still be empty.
+ *
+ * - a free endpoint is its own position;
+ * - an endpoint bound to a fixed anchor is that anchor on the element;
+ * - an endpoint bound to an element without an anchor floats between the
+ *   element's anchors, see `SnapOrigin`.
+ *
+ * Returns undefined when the bound element cannot be found.
+ */
+export function getConnectorSnapOrigin(
+  connector: { source: Connection; target: Connection },
+  endpoint: 'source' | 'target',
+  getElementById: (id: string) => GfxModel | null
+): SnapOrigin | undefined {
+  const { id, position } = connector[endpoint];
+  if (!id) return position;
+
+  const element = getElementById(id);
+  if (!element) return undefined;
+
+  if (position) {
+    const point = element.getRelativePointLocation(position);
+    return [point[0], point[1]];
+  }
+  return {
+    anchors: getAnchors(element).map((anchor): IVec => [
+      anchor.point[0],
+      anchor.point[1],
+    ]),
+  };
 }
 
 function closestPoint(
@@ -974,6 +1012,14 @@ export class ConnectionOverlay extends Overlay {
       const rotateBound = Bound.from(getBoundWithRotation(rBound(connectable)));
       // FIXME: the real path needs to be expanded: diamod, ellipse, trangle.
       if (!rotateBound.expand(10).isPointInBound(point)) continue;
+
+      // A frame only connects at its border, so endpoints inside it stay free.
+      if (
+        connectable instanceof FrameBlockModel &&
+        Vec.dist(connectable.getNearestPoint(point), point) >= 8
+      ) {
+        continue;
+      }
 
       // then check if closes to anchors
       const anchors = getAnchors(connectable);

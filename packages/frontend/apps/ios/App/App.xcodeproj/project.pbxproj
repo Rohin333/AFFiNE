@@ -31,7 +31,6 @@
 		50C0000C2F02000000000000 /* NativeSignInStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C0000D2F02000000000000 /* NativeSignInStyle.swift */; };
 		50C0000E2F02000000000000 /* NativeSignInWebBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C0000F2F02000000000000 /* NativeSignInWebBridge.swift */; };
 		50C000102F02000000000000 /* NativeSignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C000112F02000000000000 /* NativeSignInView.swift */; };
-		50C000122F02000000000000 /* NativeSignInHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C000132F02000000000000 /* NativeSignInHUD.swift */; };
 		50C000142F02000000000000 /* NativeSignInComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C000152F02000000000000 /* NativeSignInComponents.swift */; };
 		50FF428A2D2E757E0050AA83 /* ApplicationBridgedWindowScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50FF42892D2E757E0050AA83 /* ApplicationBridgedWindowScript.swift */; };
 		50FF428C2D2E77CC0050AA83 /* AffineViewController+AIButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50FF428B2D2E77CC0050AA83 /* AffineViewController+AIButton.swift */; };
@@ -49,6 +48,8 @@
 		A10100000000000000000001 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10100000000000000000003 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0000040000000000000000 /* AuthDateParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000010000000000000000 /* AuthDateParser.swift */; };
 		AA0000050000000000000000 /* AuthDateParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000020000000000000000 /* AuthDateParserTests.swift */; };
+		AA0000110000000000000000 /* AuthSessionBroker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000100000000000000000 /* AuthSessionBroker.swift */; };
+		AA0000130000000000000000 /* AuthSessionBrokerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000120000000000000000 /* AuthSessionBrokerTests.swift */; };
 		AB0000010000000000000000 /* ShareInboxSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000030000000000000000 /* ShareInboxSafety.swift */; };
 		AB0000020000000000000000 /* ShareInboxSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000040000000000000000 /* ShareInboxSafetyTests.swift */; };
 		AB0000060000000000000000 /* ShareInboxModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000050000000000000000 /* ShareInboxModels.swift */; };
@@ -124,7 +125,6 @@
 		50C0000D2F02000000000000 /* NativeSignInStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignInStyle.swift; sourceTree = "<group>"; };
 		50C0000F2F02000000000000 /* NativeSignInWebBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignInWebBridge.swift; sourceTree = "<group>"; };
 		50C000112F02000000000000 /* NativeSignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignInView.swift; sourceTree = "<group>"; };
-		50C000132F02000000000000 /* NativeSignInHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignInHUD.swift; sourceTree = "<group>"; };
 		50C000152F02000000000000 /* NativeSignInComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignInComponents.swift; sourceTree = "<group>"; };
 		50CECF1E2E7C1084004487AA /* AffineResources */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = AffineResources; sourceTree = "<group>"; };
 		50FF42892D2E757E0050AA83 /* ApplicationBridgedWindowScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationBridgedWindowScript.swift; sourceTree = "<group>"; };
@@ -145,6 +145,8 @@
 		A10100000000000000000005 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		AA0000010000000000000000 /* AuthDateParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../App/Plugins/Auth/AuthDateParser.swift; sourceTree = "<group>"; };
 		AA0000020000000000000000 /* AuthDateParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthDateParserTests.swift; sourceTree = "<group>"; };
+		AA0000100000000000000000 /* AuthSessionBroker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../App/Plugins/Auth/AuthSessionBroker.swift; sourceTree = "<group>"; };
+		AA0000120000000000000000 /* AuthSessionBrokerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionBrokerTests.swift; sourceTree = "<group>"; };
 		AB0000030000000000000000 /* ShareInboxSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Shared/ShareInbox/ShareInboxSafety.swift; sourceTree = "<group>"; };
 		AB0000040000000000000000 /* ShareInboxSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareInboxSafetyTests.swift; sourceTree = "<group>"; };
 		AB0000050000000000000000 /* ShareInboxModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Shared/ShareInbox/ShareInboxModels.swift; sourceTree = "<group>"; };
@@ -306,7 +308,6 @@
 				50C0000D2F02000000000000 /* NativeSignInStyle.swift */,
 				50C0000F2F02000000000000 /* NativeSignInWebBridge.swift */,
 				50C000112F02000000000000 /* NativeSignInView.swift */,
-				50C000132F02000000000000 /* NativeSignInHUD.swift */,
 				50C000152F02000000000000 /* NativeSignInComponents.swift */,
 			);
 			path = SignIn;
@@ -357,6 +358,8 @@
 			children = (
 				AA0000010000000000000000 /* AuthDateParser.swift */,
 				AA0000020000000000000000 /* AuthDateParserTests.swift */,
+				AA0000100000000000000000 /* AuthSessionBroker.swift */,
+				AA0000120000000000000000 /* AuthSessionBrokerTests.swift */,
 				AB0000030000000000000000 /* ShareInboxSafety.swift */,
 				AB0000040000000000000000 /* ShareInboxSafetyTests.swift */,
 				AB0000050000000000000000 /* ShareInboxModels.swift */,
@@ -618,7 +621,6 @@
 				50C0000C2F02000000000000 /* NativeSignInStyle.swift in Sources */,
 				50C0000E2F02000000000000 /* NativeSignInWebBridge.swift in Sources */,
 				50C000102F02000000000000 /* NativeSignInView.swift in Sources */,
-				50C000122F02000000000000 /* NativeSignInHUD.swift in Sources */,
 				50C000142F02000000000000 /* NativeSignInComponents.swift in Sources */,
 				9D52FC432D26CDBF00105D0A /* JSValueContainerExt.swift in Sources */,
 				5075136A2D1924C600AD60C0 /* RootViewController.swift in Sources */,
@@ -648,6 +650,8 @@
 			files = (
 				AA0000040000000000000000 /* AuthDateParser.swift in Sources */,
 				AA0000050000000000000000 /* AuthDateParserTests.swift in Sources */,
+				AA0000110000000000000000 /* AuthSessionBroker.swift in Sources */,
+				AA0000130000000000000000 /* AuthSessionBrokerTests.swift in Sources */,
 				AB0000010000000000000000 /* ShareInboxSafety.swift in Sources */,
 				AB0000020000000000000000 /* ShareInboxSafetyTests.swift in Sources */,
 				AB0000060000000000000000 /* ShareInboxModels.swift in Sources */,
@@ -831,7 +835,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)",
 				);
-				MARKETING_VERSION = 2026.9.9;
+				MARKETING_VERSION = 2026.11.30;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = app.affine.pro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -868,7 +872,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)",
 				);
-				MARKETING_VERSION = 2026.9.9;
+				MARKETING_VERSION = 2026.11.30;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = app.affine.pro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -901,7 +905,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.9.9;
+				MARKETING_VERSION = 2026.11.30;
 				PRODUCT_BUNDLE_IDENTIFIER = app.affine.pro.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -929,7 +933,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2026.9.9;
+				MARKETING_VERSION = 2026.11.30;
 				PRODUCT_BUNDLE_IDENTIFIER = app.affine.pro.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

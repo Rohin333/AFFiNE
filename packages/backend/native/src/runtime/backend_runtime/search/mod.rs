@@ -8,7 +8,10 @@ mod runtime;
 mod types;
 mod worker;
 
-use generation::{ActiveGeneration, activate, cleanup_retired_generation, config_hash, ensure, fail, load_active};
+use generation::{
+  ActiveGeneration, activate, begin_generation_write, cleanup_retired_generation, config_hash, ensure, fail,
+  load_active,
+};
 #[cfg(test)]
 pub(super) use projection::project_current_doc;
 use projection::{ProjectionInput, project_document};
@@ -40,6 +43,12 @@ fn exact_token(value: &str) -> String {
     .iter()
     .map(|byte| format!("{byte:02x}"))
     .collect()
+}
+
+fn parse_offset_cursor(cursor: &str) -> Option<u64> {
+  serde_json::from_str::<serde_json::Value>(cursor)
+    .ok()
+    .and_then(|value| value.get("offset").and_then(serde_json::Value::as_u64))
 }
 
 fn provider_payload(payload: &serde_json::Value) -> serde_json::Value {

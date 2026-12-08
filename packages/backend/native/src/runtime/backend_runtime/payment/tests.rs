@@ -238,6 +238,7 @@ fn snapshot(
     licenses: Vec::new(),
     mails: Vec::new(),
     captured_event_ids: Vec::new(),
+    claimed_attempt: None,
     operation: None,
   }
 }
@@ -355,6 +356,24 @@ async fn payment_session_locks_are_sorted_nonblocking_and_connection_bound() {
   );
   drop(first);
 
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let held: bool =
+      sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory')")
+        .bind(first_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if !held {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "dropped payment connection backend {first_pid} still holds advisory locks"
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+
   let mut replacement = PaymentConnection::try_acquire(&pool, vec![source])
     .await
     .unwrap()
@@ -365,6 +384,16 @@ async fn payment_session_locks_are_sorted_nonblocking_and_connection_bound() {
     .unwrap()
     .get("pid");
   assert_ne!(first_pid, replacement_pid);
+
+  for step in 0..32 {
+    let extra = PaymentScope::source(namespace(), &format!("sub-lock-reacquire-{step}")).unwrap();
+    assert!(
+      replacement.reacquire_with(&pool, vec![extra.clone()]).await.unwrap(),
+      "reacquire_with must not collide with its own released session locks"
+    );
+    assert!(replacement.scopes().contains(&extra));
+  }
+  replacement.release().await.unwrap();
 }
 
 #[tokio::test]
@@ -1399,12 +1428,13 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     result: json!({"source": source_id}),
   });
   let replay = first.clone();
+  first.claimed_attempt = Some((event_id.clone(), receipt_attempts));
   let applied: PaymentApplyResult = apply_payment_snapshot(&mut connection, first, Deployment::Cloud)
     .await
     .unwrap();
   assert_eq!(applied.targets.len(), 1);
   assert!(applied.owner_ids.is_empty());
-  drop(connection);
+  connection.release().await.unwrap();
   let processed_receipt = super::webhook::capture_stripe(&pool, &webhook_client, raw_event.as_bytes(), &signature)
     .await
     .unwrap();
@@ -1494,6 +1524,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     &webhook_runtime,
     &poison_event,
     &namespace,
+    5,
     &crate::runtime::RuntimeError::invalid_state("unsupported payment event"),
   )
   .await;
@@ -1533,7 +1564,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     .execute(&pool)
     .await
     .unwrap();
-    super::worker::fail_receipt(&webhook_runtime, &healthy_event, &namespace, &timeout).await;
+    super::worker::fail_receipt(&webhook_runtime, &healthy_event, &namespace, attempts, &timeout).await;
     let retry: (String, f64) = sqlx::query_as(
       "SELECT processing_status,extract(epoch FROM next_attempt_at-updated_at)::float8 FROM payment_events WHERE \
        provider_namespace=$1 AND external_event_id=$2",
@@ -1547,8 +1578,8 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     assert!((retry.1 - delay).abs() < 1.0);
     assert!(super::worker::claim_receipt(&webhook_runtime).await.unwrap().is_none());
     sqlx::query(
-      "UPDATE payment_events SET next_attempt_at=clock_timestamp() WHERE provider_namespace=$1 AND \
-       external_event_id=$2",
+      "UPDATE payment_events SET next_attempt_at=clock_timestamp()-INTERVAL '1 second' WHERE provider_namespace=$1 \
+       AND external_event_id=$2",
     )
     .bind(&namespace)
     .bind(&healthy_event)
@@ -1563,6 +1594,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     &webhook_runtime,
     &healthy_event,
     &namespace,
+    13,
     &crate::runtime::RuntimeError::database("invalid payment query", permanent),
   )
   .await;
@@ -1773,7 +1805,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
   .await
   .unwrap();
   assert_eq!(targets, (user_a.clone(), user_a.clone()));
-  drop(connection);
+  connection.release().await.unwrap();
 
   let mut incomplete_lock_set = PaymentConnection::try_acquire(&pool, vec![customer_scope.clone()])
     .await
@@ -1792,7 +1824,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       .await
       .is_err()
   );
-  drop(incomplete_lock_set);
+  incomplete_lock_set.release().await.unwrap();
   let mut complete_lock_set = PaymentConnection::try_acquire(
     &pool,
     vec![
@@ -1824,7 +1856,7 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     .await
     .unwrap();
   assert_eq!(status, "revoked");
-  drop(complete_lock_set);
+  complete_lock_set.release().await.unwrap();
 
   let now = Utc::now().timestamp();
   let stripe_subscription = json!({
@@ -3186,7 +3218,7 @@ async fn payment_and_account_security_arrivals_follow_payment_then_user_order() 
     security_tx.commit().await.unwrap();
     payment_apply.await.unwrap();
   }
-  drop(payment);
+  payment.release().await.unwrap();
 
   let mut payment = PaymentConnection::try_acquire(&pool, scopes()).await.unwrap().unwrap();
   let mut payment_tx = payment.begin().await.unwrap();
@@ -3211,7 +3243,7 @@ async fn payment_and_account_security_arrivals_follow_payment_then_user_order() 
   }
   payment_tx.commit().await.unwrap();
   security.await;
-  drop(payment);
+  payment.release().await.unwrap();
   cleanup(&pool, &namespace, &marker).await;
 }
 
@@ -4588,7 +4620,7 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       .to_string()
       .contains("purchase_in_progress")
   );
-  sqlx::query("UPDATE payment_operations SET next_attempt_at=clock_timestamp() WHERE id=$1")
+  sqlx::query("UPDATE payment_operations SET next_attempt_at=clock_timestamp()-INTERVAL '1 second' WHERE id=$1")
     .bind(attempt_id)
     .execute(&pool)
     .await
@@ -4801,7 +4833,7 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
 
   sqlx::query(
     "UPDATE payment_operations SET first_sent_at=clock_timestamp()-INTERVAL '1 minute',
-       next_attempt_at=clock_timestamp() WHERE id=$1",
+       next_attempt_at=clock_timestamp()-INTERVAL '1 second' WHERE id=$1",
   )
   .bind(attempt_id)
   .execute(&pool)
@@ -4836,7 +4868,7 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       .any(|target| target.target_id == user_id)
   );
   assert_eq!(load_attempt(waiting_id).await.unwrap().0, "waiting");
-  sqlx::query("UPDATE payment_operations SET next_attempt_at=clock_timestamp() WHERE id=$1")
+  sqlx::query("UPDATE payment_operations SET next_attempt_at=clock_timestamp()-INTERVAL '1 second' WHERE id=$1")
     .bind(waiting_id)
     .execute(&pool)
     .await

@@ -2,7 +2,6 @@ use affine_core::access_control::{
   AccessContext, AclFacts, AuthorizationRequest, Deployment as CoreDeployment, DocAclFacts, DocAuthorizationRequest,
   DocRole, EntitlementFact as CoreEntitlementFact, RequestedDocAction, RequestedWorkspaceAction,
   ReservedDocumentAccessDecision, TargetType, WorkspaceRole, authorize_reserved_document, classify_reserved_document,
-  resolve_entitlements,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -10,7 +9,7 @@ use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 
 use super::{telemetry::PermissionTelemetry, types::PermissionSnapshot};
 use crate::{
-  AFFINE_PRO_PUBLIC_KEY,
+  affine_pro_public_key,
   permission::AuthorizePermissionInputV1,
   runtime::{Deployment, RuntimeError, RuntimeResult},
 };
@@ -64,7 +63,7 @@ impl PermissionStore {
   pub(super) fn with_telemetry(pool: PgPool, deployment: Deployment, telemetry: PermissionTelemetry) -> Self {
     Self {
       pool,
-      license_public_key: AFFINE_PRO_PUBLIC_KEY.map(str::to_string),
+      license_public_key: affine_pro_public_key().map(str::to_string),
       deployment,
       telemetry,
     }
@@ -266,7 +265,7 @@ impl PermissionStore {
           url_preview_enabled: false,
           docs,
         },
-        grant: resolve_entitlements(
+        grant: crate::license_v2::resolve_entitlements_with_v2(
           &AccessContext {
             deployment: core_deployment(self.deployment),
             target_type: TargetType::Workspace,
@@ -312,7 +311,7 @@ impl PermissionStore {
         signed_payload: payload.as_deref(),
       })
       .collect::<Vec<_>>();
-    let grant = resolve_entitlements(
+    let grant = crate::license_v2::resolve_entitlements_with_v2(
       &AccessContext {
         deployment: match self.deployment {
           Deployment::Cloud => CoreDeployment::Cloud,

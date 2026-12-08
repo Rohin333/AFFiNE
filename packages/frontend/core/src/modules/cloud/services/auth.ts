@@ -1,5 +1,5 @@
 import { UserFriendlyError } from '@affine/error';
-import { type OAuthProviderType, ServerDeploymentType } from '@affine/graphql';
+import type { OAuthProviderType } from '@affine/graphql';
 import { track } from '@affine/track';
 import { OnEvent, Service } from '@toeverything/infra';
 import { nanoid } from 'nanoid';
@@ -7,7 +7,6 @@ import { distinctUntilChanged, map, skip, type Subscription } from 'rxjs';
 
 import type { GlobalDialogService } from '../../dialogs';
 import { ApplicationFocused } from '../../lifecycle';
-import type { NbstoreService } from '../../storage';
 import type { UrlService } from '../../url';
 import { AuthSession } from '../entities/session';
 import { AccountChanged } from '../events/account-changed';
@@ -15,8 +14,9 @@ import { AccountLoggedIn } from '../events/account-logged-in';
 import { AccountLoggedOut } from '../events/account-logged-out';
 import { ServerStarted } from '../events/server-started';
 import type { AuthStore } from '../stores/auth';
-import { assertSupportedServerVersion } from '../stores/server-config';
+import { isSupportedServerVersion } from '../stores/server-config';
 import type { FetchService } from './fetch';
+import type { ServerRealtimeService } from './realtime';
 import type { ServerService } from './server';
 
 export interface DeviceAuthSession {
@@ -41,6 +41,8 @@ function csrfHeader(): Record<string, string> {
   return cookie ? { 'x-affine-csrf-token': cookie.slice(prefix.length) } : {};
 }
 
+const SERVER_CONFIG_TIMEOUT_MS = 15000;
+
 @OnEvent(ApplicationFocused, e => e.onApplicationFocused)
 @OnEvent(ServerStarted, e => e.onServerStarted)
 export class AuthService extends Service {
@@ -52,7 +54,7 @@ export class AuthService extends Service {
     private readonly store: AuthStore,
     private readonly urlService: UrlService,
     private readonly dialogService: GlobalDialogService,
-    private readonly nbstoreService: NbstoreService,
+    private readonly serverRealtimeService: ServerRealtimeService,
     private readonly serverService: ServerService
   ) {
     super();
@@ -94,15 +96,14 @@ export class AuthService extends Service {
     this.profileSubscription?.unsubscribe();
     this.profileSubscription = undefined;
     if (!this.session.account$.value) return;
-    this.profileSubscription = this.nbstoreService.realtime
+    this.profileSubscription = this.serverRealtimeService
       .subscribe('user.profile.changed', {})
       .subscribe({
-        next: () => {
-          void (async () => {
-            this.session.revalidate();
-            await this.session.waitForRevalidation();
-            this.eventBus.emit(AccountChanged, this.session.account$.value);
-          })().catch(() => {});
+        next: event => {
+          if ('type' in event && event.type === 'ready') {
+            return;
+          }
+          this.session.revalidate();
         },
         error: () => {
           this.profileSubscription = undefined;
@@ -122,7 +123,7 @@ export class AuthService extends Service {
     challenge?: string,
     redirectUrl?: string // url to redirect to after signed-in
   ) {
-    this.assertSupportedServerVersion();
+    await this.assertSupportedServerVersion();
     track.$.$.auth.signIn({ method: 'magic-link' });
     // Only native clients use `client_nonce` for magic-link/otp sign-in.
     // Web needs to keep cross-device magic-link compatibility.
@@ -163,6 +164,7 @@ export class AuthService extends Service {
 
   async signInMagicLink(email: string, token: string, byLink = true) {
     const method = byLink ? 'magic-link' : 'otp';
+    await this.assertSupportedServerVersion();
     try {
       await this.store.signInMagicLink(email, token);
 
@@ -182,7 +184,7 @@ export class AuthService extends Service {
     client: string,
     /** @deprecated*/ redirectUrl?: string
   ): Promise<Record<string, string>> {
-    this.assertSupportedServerVersion();
+    await this.assertSupportedServerVersion();
     // OAuth callback requires `client_nonce` for all clients (including web).
     const clientNonce = this.setClientNonce();
     try {
@@ -211,6 +213,7 @@ export class AuthService extends Service {
   }
 
   async signInOauth(code: string, state: string, provider: string) {
+    await this.assertSupportedServerVersion();
     try {
       const { redirectUri } = await this.store.signInOauth(
         code,
@@ -249,6 +252,7 @@ export class AuthService extends Service {
   }
 
   async signInOpenAppSignInCode(code: string) {
+    await this.assertSupportedServerVersion();
     await this.store.signInOpenAppSignInCode(code);
 
     await this.session.revalidateOnce();
@@ -260,7 +264,7 @@ export class AuthService extends Service {
     verifyToken?: string;
     challenge?: string;
   }) {
-    this.assertSupportedServerVersion();
+    await this.assertSupportedServerVersion();
     track.$.$.auth.signIn({ method: 'password' });
     try {
       const user = await this.store.signInPassword(credential);
@@ -324,13 +328,20 @@ export class AuthService extends Service {
 
   async deleteAccount() {
     const res = await this.store.deleteAccount();
-    this.store.setCachedAuthSession(null);
-    this.session.revalidate();
-    this.dialogService.open('deleted-account', {});
+    try {
+      await this.store.clearSession();
+    } catch (error) {
+      console.error('Failed to clear session after account deletion', error);
+    } finally {
+      this.store.setCachedAuthSession(null);
+      this.session.revalidate();
+      this.dialogService.open('deleted-account', {});
+    }
     return res;
   }
 
-  checkUserByEmail(email: string) {
+  async checkUserByEmail(email: string) {
+    await this.assertSupportedServerVersion();
     return this.store.checkUserByEmail(email);
   }
 
@@ -353,9 +364,11 @@ export class AuthService extends Service {
     return nonce;
   }
 
-  private assertSupportedServerVersion() {
-    const config = this.serverService.server.config$.value;
-    if (config.type !== ServerDeploymentType.Selfhosted) return;
-    assertSupportedServerVersion(config.version);
+  private async assertSupportedServerVersion() {
+    const server = this.serverService.server;
+    if (isSupportedServerVersion(server.config$.value.version)) return;
+    // Built-in servers have no cached version.
+    // A cached version can also predate a server upgrade.
+    await server.refreshConfig(AbortSignal.timeout(SERVER_CONFIG_TIMEOUT_MS));
   }
 }

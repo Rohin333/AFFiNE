@@ -16,12 +16,22 @@ interface OpenFilePickerOptions {
 
 export type NativeImageFilesPicker = () => Promise<File[] | null>;
 
+/**
+ * Hands a file to the host app, for webviews that ignore `<a download>`
+ * (the iOS and Android apps). Resolves when the native UI is done, whether
+ * the user saved the file or dismissed it.
+ */
+export type NativeFileSaver = (blob: Blob, name: string) => Promise<void>;
+
 const NATIVE_IMAGE_FILES_PICKER_KEY =
   '__AFFINE_NATIVE_IMAGE_FILES_PICKER__' as const;
+
+const NATIVE_FILE_SAVER_KEY = '__AFFINE_NATIVE_FILE_SAVER__' as const;
 
 declare global {
   interface Window {
     [NATIVE_IMAGE_FILES_PICKER_KEY]?: NativeImageFilesPicker;
+    [NATIVE_FILE_SAVER_KEY]?: NativeFileSaver;
     // Window API: showOpenFilePicker
     showOpenFilePicker?: (
       options?: OpenFilePickerOptions
@@ -44,6 +54,19 @@ export function registerNativeImageFilesPicker(
   }
 
   delete window[NATIVE_IMAGE_FILES_PICKER_KEY];
+}
+
+export function registerNativeFileSaver(saver: NativeFileSaver | null) {
+  if (saver) {
+    window[NATIVE_FILE_SAVER_KEY] = saver;
+    return;
+  }
+
+  delete window[NATIVE_FILE_SAVER_KEY];
+}
+
+export function getNativeFileSaver(): NativeFileSaver | null {
+  return window[NATIVE_FILE_SAVER_KEY] ?? null;
 }
 
 // Minimal polyfill for FileSystemDirectoryHandle to iterate over files
@@ -168,7 +191,6 @@ type AcceptTypes =
 
 type OpenFileOptions = {
   fileSystemAccess?: boolean;
-  snapshot?: boolean;
 };
 
 function copyToArrayBuffer(bytes: Uint8Array) {
@@ -211,21 +233,6 @@ export async function snapshotFile(file: File, relativePath?: string) {
   return snapshot;
 }
 
-export async function snapshotFiles(files: File[]) {
-  const results = await Promise.allSettled(
-    files.map(file => snapshotFile(file))
-  );
-  const snapshots: File[] = [];
-  for (const result of results) {
-    if (result.status === 'fulfilled') {
-      snapshots.push(result.value);
-    } else {
-      console.error('Failed to snapshot file', result.reason);
-    }
-  }
-  return snapshots;
-}
-
 function canUseFileSystemAccessAPI(
   api: 'showOpenFilePicker' | 'showDirectoryPicker'
 ) {
@@ -239,10 +246,6 @@ function canUseFileSystemAccessAPI(
       }
     })()
   );
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof Error && error.name === 'AbortError';
 }
 
 function isNotReadableError(error: unknown) {
@@ -274,19 +277,15 @@ export async function openFilesWith(
       // Show the file picker, optionally allowing multiple files.
       const handles = await window.showOpenFilePicker(pickerOpts);
 
-      const files = await Promise.all(handles.map(handle => handle.getFile()));
-      return options?.snapshot ? await snapshotFiles(files) : files;
+      return await Promise.all(handles.map(handle => handle.getFile()));
     } catch (err) {
-      if (options?.snapshot && !isAbortError(err)) {
-        throw err;
-      }
       console.error(err);
       return null;
     }
   }
 
   // Fallback if the File System Access API is not supported.
-  return new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     // Append a new `<input type="file" multiple? />` and hide it.
     const input = document.createElement('input');
     input.classList.add('affine-upload-input');
@@ -303,21 +302,9 @@ export async function openFilesWith(
     document.body.append(input);
     // The `change` event fires when the user interacts with the dialog.
     input.addEventListener('change', () => {
-      const files = input.files ? Array.from(input.files) : null;
-      const finish = (result: File[] | null) => {
-        // Remove the `<input type="file" multiple? />` again from the DOM.
-        input.remove();
-        resolve(result);
-      };
-
-      if (files && options?.snapshot) {
-        snapshotFiles(files).then(finish, error => {
-          input.remove();
-          reject(error);
-        });
-      } else {
-        finish(files);
-      }
+      // Remove the `<input type="file" multiple? />` again from the DOM.
+      input.remove();
+      resolve(input.files ? Array.from(input.files) : null);
     });
     // The `cancel` event fires when the user cancels the dialog.
     input.addEventListener('cancel', () => {
@@ -359,19 +346,11 @@ export async function openDirectory(
             const fileHandle = handle as FileSystemFileHandle;
             if (fileHandle.getFile) {
               const file = await fileHandle.getFile();
-              if (options?.snapshot) {
-                try {
-                  files.push(await snapshotFile(file, relativePath));
-                } catch (error) {
-                  console.error('Failed to snapshot file', relativePath, error);
-                }
-              } else {
-                Object.defineProperty(file, 'webkitRelativePath', {
-                  value: relativePath,
-                  writable: false,
-                });
-                files.push(file);
-              }
+              Object.defineProperty(file, 'webkitRelativePath', {
+                value: relativePath,
+                writable: false,
+              });
+              files.push(file);
             }
           } else if (handle.kind === 'directory') {
             await readDirectory(
@@ -385,15 +364,12 @@ export async function openDirectory(
       await readDirectory(dirHandle, '');
       return files;
     } catch (err) {
-      if (options?.snapshot && !isAbortError(err)) {
-        throw err;
-      }
       console.error(err);
       return null;
     }
   }
 
-  return new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     const input = document.createElement('input');
     input.classList.add('affine-upload-input');
     input.style.display = 'none';
@@ -405,20 +381,8 @@ export async function openDirectory(
     document.body.append(input);
 
     input.addEventListener('change', () => {
-      const files = input.files ? Array.from(input.files) : null;
-      const finish = (result: File[] | null) => {
-        input.remove();
-        resolve(result);
-      };
-
-      if (files && options?.snapshot) {
-        snapshotFiles(files).then(finish, error => {
-          input.remove();
-          reject(error);
-        });
-      } else {
-        finish(files);
-      }
+      input.remove();
+      resolve(input.files ? Array.from(input.files) : null);
     });
 
     input.addEventListener('cancel', () => {
@@ -455,14 +419,20 @@ export async function getImageFilesFromLocal() {
   return files ?? [];
 }
 
-export function downloadBlob(blob: Blob, name: string) {
+export async function downloadBlob(blob: Blob, name: string) {
+  // The mobile webviews ignore `<a download>`, so the app saves the file.
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    await nativeFileSaver(blob, name);
+    return;
+  }
+
   const dataURL = URL.createObjectURL(blob);
   const tmpLink = document.createElement('a');
-  const event = new MouseEvent('click');
-  tmpLink.download = name;
   tmpLink.href = dataURL;
-  tmpLink.dispatchEvent(event);
-
+  tmpLink.download = name;
+  document.body.append(tmpLink);
+  tmpLink.click();
   tmpLink.remove();
   URL.revokeObjectURL(dataURL);
 }

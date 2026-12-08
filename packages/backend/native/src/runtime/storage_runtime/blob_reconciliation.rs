@@ -1,7 +1,14 @@
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool};
 
 use super::{
   RuntimeBlobMetadataBackfillResult, RuntimeError, RuntimeObjectMetadata, RuntimeResult, StorageRuntime, napi_error,
+};
+use crate::{
+  license_v2::clamp_selfhost_community_grant,
+  runtime::{
+    Deployment,
+    backend_runtime::{load_decision_time, resolve_workspace_entitlement, storage_usage_for_workspaces},
+  },
 };
 
 async fn workspace_exists(pool: &PgPool, workspace_id: &str) -> RuntimeResult<bool> {
@@ -12,15 +19,21 @@ async fn workspace_exists(pool: &PgPool, workspace_id: &str) -> RuntimeResult<bo
     .map_err(|err| RuntimeError::database("Blob metadata backfill workspace check failed", err))
 }
 
-async fn reconcile_blob_metadata(
-  pool: &PgPool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReconcileBlobOutcome {
+  WorkspaceMissing,
+  Reconciled(i64),
+}
+
+async fn reconcile_blob_metadata<'e>(
+  executor: impl PgExecutor<'e>,
   workspace_id: &str,
   key: &str,
   metadata: RuntimeObjectMetadata,
-) -> RuntimeResult<i64> {
+) -> RuntimeResult<ReconcileBlobOutcome> {
   let size = i32::try_from(metadata.content_length)
     .map_err(|_| RuntimeError::invalid_input("blob metadata content length exceeds i32::MAX"))?;
-  let changed = sqlx::query_scalar::<_, i64>(
+  match sqlx::query_scalar::<_, i64>(
     r#"
     WITH changed AS (
       INSERT INTO blobs (workspace_id,key,size,mime,status)
@@ -38,11 +51,77 @@ async fn reconcile_blob_metadata(
   .bind(key)
   .bind(size)
   .bind(metadata.content_type)
-  .fetch_one(pool)
+  .fetch_one(executor)
   .await
-  .map_err(|err| RuntimeError::database("Blob metadata reconciliation failed", err))?;
+  {
+    Ok(changed) => Ok(ReconcileBlobOutcome::Reconciled(changed)),
+    Err(sqlx::Error::Database(err)) if err.is_foreign_key_violation() => Ok(ReconcileBlobOutcome::WorkspaceMissing),
+    Err(err) => Err(RuntimeError::database("Blob metadata reconciliation failed", err)),
+  }
+}
 
-  Ok(changed)
+async fn reconcile_blob_metadata_for_deployment(
+  pool: &PgPool,
+  deployment: Deployment,
+  workspace_id: &str,
+  key: &str,
+  metadata: RuntimeObjectMetadata,
+) -> RuntimeResult<ReconcileBlobOutcome> {
+  if deployment == Deployment::Cloud {
+    return reconcile_blob_metadata(pool, workspace_id, key, metadata).await;
+  }
+
+  let mut tx = pool
+    .begin()
+    .await
+    .map_err(|error| RuntimeError::database("begin blob metadata reconciliation", error))?;
+  let Some(workspace): Option<String> = sqlx::query_scalar("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| RuntimeError::database("lock blob metadata workspace", error))?
+  else {
+    tx.rollback()
+      .await
+      .map_err(|error| RuntimeError::database("rollback blob metadata reconciliation", error))?;
+    return Ok(ReconcileBlobOutcome::WorkspaceMissing);
+  };
+  let existing: Option<String> =
+    sqlx::query_scalar("SELECT key FROM blobs WHERE workspace_id=$1 AND key=$2 FOR UPDATE")
+      .bind(workspace_id)
+      .bind(key)
+      .fetch_optional(&mut *tx)
+      .await
+      .map_err(|error| RuntimeError::database("lock existing blob metadata", error))?;
+
+  if existing.is_none() {
+    let now = load_decision_time(&mut tx, "blob reconciliation entitlement clock").await?;
+    let grant = resolve_workspace_entitlement(&mut tx, deployment, workspace_id, now).await?;
+    let limits = clamp_selfhost_community_grant(deployment, grant).limits;
+    let size = metadata.content_length;
+    if limits.seat_limit <= 0 || size > limits.blob_limit {
+      return Err(RuntimeError::invalid_input("storage_quota_exceeded"));
+    }
+    let used = storage_usage_for_workspaces(&mut tx, &[workspace], now).await?;
+    if used.checked_add(size).is_none_or(|total| total > limits.storage_quota) {
+      return Err(RuntimeError::invalid_input("storage_quota_exceeded"));
+    }
+  }
+
+  let outcome = reconcile_blob_metadata(&mut *tx, workspace_id, key, metadata).await?;
+  match outcome {
+    ReconcileBlobOutcome::WorkspaceMissing => {
+      tx.rollback()
+        .await
+        .map_err(|error| RuntimeError::database("rollback blob metadata reconciliation", error))?;
+    }
+    ReconcileBlobOutcome::Reconciled(_) => {
+      tx.commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit blob metadata reconciliation", error))?;
+    }
+  }
+  Ok(outcome)
 }
 
 fn split_workspace_blob_key(full_key: &str) -> Option<(&str, &str)> {
@@ -178,6 +257,77 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn selfhost_metadata_reconciliation_rejects_new_blobs_over_quota() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let _guard = crate::runtime::migrations::DATABASE_TEST_LOCK.lock().await;
+    let pool = PgPoolOptions::new()
+      .max_connections(1)
+      .connect(&database_url)
+      .await
+      .unwrap();
+    crate::runtime::migrations::migrate_all_tables(&pool).await.unwrap();
+    let workspace_id = format!("blob-metadata-quota-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+      .bind(&workspace_id)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    let check_rejected = |size| {
+      reconcile_blob_metadata_for_deployment(
+        &pool,
+        Deployment::SelfHosted,
+        &workspace_id,
+        "orphan",
+        RuntimeObjectMetadata {
+          content_type: "image/png".to_string(),
+          content_length: size,
+          last_modified_ms: 1,
+          checksum_crc32: None,
+        },
+      )
+    };
+    let denied = check_rejected(crate::license_v2::COMMUNITY_MAX_BLOB_BYTES + 1)
+      .await
+      .unwrap_err();
+    assert_eq!(
+      denied.to_string(),
+      RuntimeError::invalid_input("storage_quota_exceeded").to_string()
+    );
+
+    if crate::license_v2::community_default_public_key().is_some() {
+      sqlx::query(
+        "INSERT INTO blobs (workspace_id,key,size,mime,status)
+         SELECT $1, 'existing-' || n, 1073741824, 'image/png', 'completed' FROM generate_series(1, 100) AS n",
+      )
+      .bind(&workspace_id)
+      .execute(&pool)
+      .await
+      .unwrap();
+      let denied = check_rejected(1).await.unwrap_err();
+      assert_eq!(
+        denied.to_string(),
+        RuntimeError::invalid_input("storage_quota_exceeded").to_string()
+      );
+    }
+
+    let inserted: bool =
+      sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key='orphan')")
+        .bind(&workspace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!inserted);
+    sqlx::query("DELETE FROM workspaces WHERE id=$1")
+      .bind(&workspace_id)
+      .execute(&pool)
+      .await
+      .unwrap();
+  }
+
+  #[tokio::test]
   async fn metadata_reconciliation_inserts_missing_and_denies_mismatch() {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
       return;
@@ -205,7 +355,7 @@ mod tests {
       reconcile_blob_metadata(&pool, &workspace_id, "asset", metadata)
         .await
         .unwrap(),
-      1
+      ReconcileBlobOutcome::Reconciled(1)
     );
     let inserted: (i32, String, String, bool) = sqlx::query_as(
       "SELECT size,mime,status::text,deleted_at IS NULL FROM blobs WHERE workspace_id=$1 AND key='asset'",
@@ -230,7 +380,7 @@ mod tests {
       )
       .await
       .unwrap(),
-      1
+      ReconcileBlobOutcome::Reconciled(1)
     );
     let readable: bool = sqlx::query_scalar(
       "SELECT status='completed' AND deleted_at IS NULL FROM blobs WHERE workspace_id=$1 AND key='asset'",
@@ -246,6 +396,46 @@ mod tests {
       .execute(&pool)
       .await
       .unwrap();
+  }
+
+  #[tokio::test]
+  async fn metadata_reconciliation_skips_missing_workspace() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let _guard = crate::runtime::migrations::DATABASE_TEST_LOCK.lock().await;
+    let pool = PgPoolOptions::new()
+      .max_connections(1)
+      .connect(&database_url)
+      .await
+      .unwrap();
+    crate::runtime::migrations::migrate_all_tables(&pool).await.unwrap();
+    let missing_workspace_id = format!("blob-metadata-missing-{}", Uuid::new_v4());
+
+    for deployment in [Deployment::SelfHosted, Deployment::Cloud] {
+      let outcome = reconcile_blob_metadata_for_deployment(
+        &pool,
+        deployment,
+        &missing_workspace_id,
+        "orphan",
+        RuntimeObjectMetadata {
+          content_type: "image/png".to_string(),
+          content_length: 42,
+          last_modified_ms: 1,
+          checksum_crc32: None,
+        },
+      )
+      .await
+      .unwrap();
+      assert_eq!(outcome, ReconcileBlobOutcome::WorkspaceMissing);
+    }
+
+    let inserted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1)")
+      .bind(&missing_workspace_id)
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+    assert!(!inserted);
   }
 }
 
@@ -324,8 +514,20 @@ impl StorageRuntime {
         result.skipped_existing += 1;
         continue;
       };
-      let affected = match reconcile_blob_metadata(&pool, object_workspace_id, key, metadata).await {
-        Ok(affected) => affected,
+      let affected = match reconcile_blob_metadata_for_deployment(
+        &pool,
+        self.server_config.deployment(),
+        object_workspace_id,
+        key,
+        metadata,
+      )
+      .await
+      {
+        Ok(ReconcileBlobOutcome::WorkspaceMissing) => {
+          result.skipped_workspace_missing += 1;
+          continue;
+        }
+        Ok(ReconcileBlobOutcome::Reconciled(affected)) => affected,
         Err(RuntimeError::InvalidInput(_)) => {
           result.failed += 1;
           continue;

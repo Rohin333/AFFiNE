@@ -9,10 +9,18 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import { WorkspaceCard } from './index';
 
+type MockWorkspaceInfo = {
+  name?: string;
+  isOwner?: boolean;
+  isTeam?: boolean;
+  isEmpty?: boolean;
+} | null;
+
 const mocks = vi.hoisted(() => ({
   copy: vi.fn().mockResolvedValue(true),
   navigate: vi.fn(),
   workspace: undefined as unknown,
+  workspaceInfo: { name: 'Test workspace' } as MockWorkspaceInfo,
 }));
 
 vi.mock('@affine/i18n', async importOriginal => ({
@@ -24,7 +32,7 @@ vi.mock('@affine/core/components/hooks/use-workspace', () => ({
   useWorkspace: () => mocks.workspace,
 }));
 vi.mock('@affine/core/components/hooks/use-workspace-info', () => ({
-  useWorkspaceInfo: () => ({ name: 'Test workspace' }),
+  useWorkspaceInfo: () => mocks.workspaceInfo,
 }));
 vi.mock('@affine/core/components/hooks/use-system-online', () => ({
   useSystemOnline: () => true,
@@ -59,6 +67,7 @@ vi.mock('@affine/component', async importOriginal => ({
 afterEach(() => {
   mocks.copy.mockClear();
   mocks.navigate.mockClear();
+  mocks.workspaceInfo = { name: 'Test workspace' };
   vi.unstubAllGlobals();
 });
 
@@ -98,6 +107,7 @@ test.each([undefined, 'server-revision'])(
     try {
       expect(await screen.findByText('Upload paused')).toBeTruthy();
       const status = screen.getByRole('button', { name: 'Sync status' });
+      expect(Object.hasOwn(status.dataset, 'noHover')).toBe(true);
       status.focus();
       expect(document.activeElement).toBe(status);
       fireEvent.click(status);
@@ -123,6 +133,82 @@ test.each([undefined, 'server-revision'])(
         );
       } else {
         expect(screen.queryByText('Open Quick Export')).toBeNull();
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test('syncing status shows progress tooltip without nested hover button', async () => {
+  const onCardClick = vi.fn();
+  mocks.workspace = {
+    id: 'workspace-syncing',
+    flavour: 'affine-cloud',
+    engine: {
+      doc: {
+        state$: new BehaviorSubject({
+          total: 10,
+          syncing: 4,
+          synced: false,
+          syncRetrying: false,
+          syncErrorMessage: null,
+        }),
+      },
+    },
+  };
+  const view = render(
+    <WorkspaceCard
+      workspaceMetadata={{ id: 'workspace-syncing', flavour: 'affine-cloud' }}
+      showSyncStatus
+      onClick={onCardClick}
+    />
+  );
+  try {
+    const syncing = await screen.findByText('Syncing...');
+    expect(screen.getByText('Syncing with AFFiNE Cloud (60%)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sync status' })).toBeNull();
+    fireEvent.click(syncing);
+    expect(onCardClick).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  { label: 'loading profile', info: null, expectJoined: false },
+  {
+    label: 'unknown ownership',
+    info: { name: 'My workspace' },
+    expectJoined: false,
+  },
+  {
+    label: 'owned workspace',
+    info: { name: 'My workspace', isOwner: true },
+    expectJoined: false,
+  },
+  {
+    label: 'joined workspace',
+    info: { name: 'Shared workspace', isOwner: false },
+    expectJoined: true,
+  },
+])(
+  'shows joined workspace icon only when isOwner is false ($label)',
+  ({ info, expectJoined }) => {
+    mocks.workspaceInfo = info;
+    const view = render(
+      <WorkspaceCard
+        workspaceMetadata={{ id: 'workspace-owner', flavour: 'affine-cloud' }}
+      />
+    );
+    try {
+      const joinedTooltip = screen.queryByText(
+        'com.affine.settings.workspace.state.joined'
+      );
+      if (expectJoined) {
+        expect(joinedTooltip).not.toBeNull();
+      } else {
+        expect(joinedTooltip).toBeNull();
       }
     } finally {
       view.unmount();

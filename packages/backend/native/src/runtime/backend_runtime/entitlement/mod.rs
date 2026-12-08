@@ -1,4 +1,5 @@
 mod byok;
+pub(super) use byok::{ByokEntitlementLookup, load_byok_entitlement};
 mod license;
 mod license_client;
 mod license_offline;
@@ -8,7 +9,7 @@ mod subscription;
 
 use affine_core::access_control::{
   AccessContext, AccessGrant, Deployment as CoreDeployment, EntitlementFact, QuotaSubject, TargetType,
-  resolve_entitlements, resolve_quota_subject,
+  resolve_quota_subject,
 };
 use chrono::{DateTime, Utc};
 use license::{
@@ -26,9 +27,9 @@ use super::{
   BackendRuntime, InvalidationHintV1, RuntimeError, RuntimeResult, entitlement_input_error, parse_quantity,
   parse_target_type, payment::has_paid_ai_subscription,
 };
-use crate::{AFFINE_PRO_PUBLIC_KEY, license_import::normalize_license, runtime::Deployment};
+use crate::{affine_pro_public_key, license_import::normalize_license, runtime::Deployment};
 
-pub(super) async fn load_decision_time(
+pub(in crate::runtime) async fn load_decision_time(
   tx: &mut Transaction<'_, Postgres>,
   context: &'static str,
 ) -> RuntimeResult<DateTime<Utc>> {
@@ -107,7 +108,7 @@ fn resolve_grant(
       signed_payload: row.signed_payload.as_deref(),
     })
     .collect::<Vec<_>>();
-  resolve_entitlements(
+  crate::license_v2::resolve_entitlements_with_v2(
     &AccessContext {
       deployment: match deployment {
         Deployment::Cloud => CoreDeployment::Cloud,
@@ -116,13 +117,13 @@ fn resolve_grant(
       target_type,
       workspace_id: Some(workspace_id),
       now,
-      license_public_key: AFFINE_PRO_PUBLIC_KEY,
+      license_public_key: affine_pro_public_key(),
     },
     &facts,
   )
 }
 
-pub(super) async fn resolve_workspace_entitlement(
+pub(in crate::runtime) async fn resolve_workspace_entitlement(
   tx: &mut Transaction<'_, Postgres>,
   deployment: Deployment,
   workspace_id: &str,
